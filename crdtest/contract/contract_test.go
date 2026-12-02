@@ -192,7 +192,7 @@ func TestStorageShortNamesHaveOwners(t *testing.T) {
 		assert.NotEmpty(t, short)
 		assert.NotEmpty(t, kind, short)
 	}
-	for _, removed := range []string{"hsc", "hsconn"} {
+	for _, removed := range []string{"hsc", "hsconn", "swfsstore"} {
 		assert.NotContains(t, contract.StorageShortNames, removed)
 	}
 }

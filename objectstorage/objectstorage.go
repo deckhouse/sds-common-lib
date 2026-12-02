@@ -3,8 +3,8 @@
 // access key, how a bucket and a key are named in the backend, and which
 // optional bucket features a backend may or may not be able to enforce.
 //
-// Two modules provision buckets on their own backends — sds-object (SeaweedFS,
-// Ceph RGW) for tenants, sds-object-system (Garage) for the platform itself —
+// Two modules provision buckets on their own backends — sds-object (Ceph RGW)
+// for tenants, sds-object-system (Garage) for the platform itself —
 // and the split between them is deliberate: their backends have different
 // licences and different consumers. What is not deliberate is each of them
 // carrying its own copy of these types, which is how the copies drifted (one grew

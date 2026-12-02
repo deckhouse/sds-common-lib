@@ -97,7 +97,6 @@ var StorageShortNames = map[string]string{
 	"sma":                 "StorageModuleAvailability",
 	"snap":                "Snapshot",
 	"stsnapct":            "SnapshotContent",
-	"swfsstore":           "SeaweedFSStore",
 	"tagp":                "TridentAutogrowPolicy",
 	"tagri":               "TridentAutogrowRequestInternal",
 	"tamirrorupdate":      "TridentActionMirrorUpdate",
