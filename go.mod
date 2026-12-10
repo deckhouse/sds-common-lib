@@ -3,7 +3,7 @@ module github.com/deckhouse/sds-common-lib
 go 1.27.4
 
 require (
-	github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.2.0
+	github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.3.0
 	github.com/deckhouse/deckhouse/pkg/log v0.3.0
 	github.com/deckhouse/deckhouse/pkg/metrics-storage v0.4.0
 	github.com/fsnotify/fsnotify v1.10.1
