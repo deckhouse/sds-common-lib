@@ -1,6 +1,6 @@
 module github.com/deckhouse/sds-common-lib
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.3.0
