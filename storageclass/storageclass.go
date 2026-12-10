@@ -61,7 +61,7 @@ const NotOwned = managed.NotOwned
 // ForeignError means the object cannot be mutated by this module.
 type ForeignError = managed.ForeignError
 
-// DeletionPolicy controls whether dependents block explicit deletion.
+// DeletionPolicy controls whether dependents block deletion or recreation.
 type DeletionPolicy string
 
 const (
@@ -88,6 +88,9 @@ type Options struct {
 	Finalizer            string
 	DeletionPolicy       DeletionPolicy
 	RemoveAnnotationKeys []string
+	// UncachedReader is required when reconciliation must recreate a class.
+	// It must list PVs and PVCs cluster-wide without a cache.
+	UncachedReader client.Reader
 }
 
 // Spec is the driver-neutral desired state. Nil reclaim/binding policies use
@@ -164,8 +167,8 @@ func checkUsage(ctx context.Context, reader client.Reader, name string, opts Opt
 
 // Reconcile creates, updates mutable fields, or recreates an owned class when
 // parameters, reclaimPolicy or volumeBindingMode change. A different provisioner
-// is always a ForeignError. Recreation does not check usage: existing PVs are
-// unaffected by replacing the class. Labels are authoritative; annotations merge.
+// is always a ForeignError. Recreation checks usage through UncachedReader before
+// deleting the existing class. Labels are authoritative; annotations merge.
 // Only our finalizer is installed on the replacement. RecreateFailed with an error
 // means deletion completed but creation failed; the next pass builds from desired.
 // Call again on WaitingForDeletion or AlreadyExists.
@@ -212,7 +215,13 @@ func Reconcile(ctx context.Context, c client.Client, desired *storagev1.StorageC
 	normalized := old.DeepCopy()
 	defaults(normalized)
 	if immutableDiff(normalized, next) {
-		result, err := managed.Delete(ctx, c, c, old, opts.Finalizer)
+		if opts.UncachedReader == nil {
+			return "", fmt.Errorf("uncached cluster-wide reader is required to recreate StorageClass %s", old.Name)
+		}
+		if err := checkUsage(ctx, opts.UncachedReader, old.Name, opts); err != nil {
+			return "", err
+		}
+		result, err := managed.Delete(ctx, c, opts.UncachedReader, old, opts.Finalizer)
 		if err != nil || result != Deleted {
 			return result, err
 		}

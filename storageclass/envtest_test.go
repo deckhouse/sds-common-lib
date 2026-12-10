@@ -53,6 +53,7 @@ func TestAPIServerStorageClassFields(t *testing.T) {
 	require.NoError(t, err)
 	ctx := context.Background()
 	opts := storageclass.Options{ManagedBy: "test", Finalizer: "test.example/finalizer"}
+	opts.UncachedReader = c
 	base := func(name string) *storagev1.StorageClass {
 		return storageclass.Build(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name}}, storageclass.Spec{Provisioner: "test.example", Parameters: map[string]string{"pool": "one"}}, storageclass.BuildOptions{ManagedBy: opts.ManagedBy, Finalizer: opts.Finalizer})
 	}

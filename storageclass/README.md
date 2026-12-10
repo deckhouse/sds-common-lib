@@ -65,10 +65,13 @@ unbound PVC, VolumeAttachment and VolumeSnapshotContent. Namespaced samples use
 
 ## Caller contract
 
-Pass `mgr.GetAPIReader()` explicitly to `storageclass.Delete`,
+Set `storageclass.Options.UncachedReader = mgr.GetAPIReader()` for
+`storageclass.Reconcile`, and pass the same reader explicitly to `storageclass.Delete`,
 `backendsecret.Reconcile/Delete` and `snapshotclass.Delete`. StorageClass Delete
-requires a non-nil reader even with DeleteAlways; Secret Delete requires one even
-with SkipUsageCheck. SnapshotClass Delete requires one when the CRD is present.
+requires a non-nil reader even with DeleteAlways; StorageClass Reconcile requires
+one when immutable fields change and the class must be recreated, even with
+DeleteAlways. Secret Delete requires one even with SkipUsageCheck. SnapshotClass
+Delete requires one when the CRD is present.
 
 All three Delete paths confirm a cached NotFound through the uncached reader.
 If it finds the object, deletion continues with that copy, including ownership
@@ -82,9 +85,10 @@ reader because controller-runtime can cache unstructured objects when
 HPE's manager cache only includes its controller namespace;
 using that cache for PVC discovery would miss users elsewhere. `inuse` readers
 must be cluster-wide. The default StorageClass deletion policy is
-`DeleteWhenUnused`; recreation never checks usage, because existing PVs are
-unaffected by replacing the class. `DeleteAlways` opts out of explicit deletion's
-usage gate. `IgnoredLabelPrefixes` belongs only to `storageclass.BuildOptions`.
+`DeleteWhenUnused`: both deletion and recreation reject a class used by PVs or
+unbound PVCs before deleting the existing object. `DeleteAlways` opts out of both
+usage checks, but recreation still needs the uncached reader to verify deletion.
+`IgnoredLabelPrefixes` belongs only to `storageclass.BuildOptions`.
 
 An empty Drivers list is a configuration error in the usage scanners, Secret
 Reconcile/Delete, and node placement. `SkipUsageCheck` (Secret) and `SkipAttachmentCheck`

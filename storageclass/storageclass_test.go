@@ -63,6 +63,7 @@ func TestStorageClassLifecycle(t *testing.T) {
 	ctx := context.Background()
 	c := enginetest.Builder(t).Build()
 	opts := scOptions()
+	opts.UncachedReader = c
 	desired := desiredSC()
 	outcome, err := storageclass.Reconcile(ctx, c, desired, opts)
 	require.NoError(t, err)
@@ -123,6 +124,7 @@ func TestStorageClassForeignAndProtection(t *testing.T) {
 		old := desiredSC()
 		c := enginetest.Builder(t, old, dependent).Build()
 		opts := scOptions()
+		opts.UncachedReader = c
 		_, err := storageclass.Delete(ctx, c, c, old.Name, opts)
 		var used *inuse.Error
 		require.ErrorAs(t, err, &used)
@@ -130,13 +132,17 @@ func TestStorageClassForeignAndProtection(t *testing.T) {
 		desired := old.DeepCopy()
 		desired.Parameters["pool"] = "two"
 		outcome, err := storageclass.Reconcile(ctx, c, desired, opts)
-		require.NoError(t, err)
-		require.Equal(t, storageclass.Recreated, outcome)
+		require.Empty(t, outcome)
+		require.True(t, inuse.IsInUse(err))
 		got := &storagev1.StorageClass{}
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(old), got))
 		require.Equal(t, old.Finalizers, got.Finalizers)
 		require.True(t, got.DeletionTimestamp.IsZero())
+		require.Equal(t, "one", got.Parameters["pool"])
 		opts.DeletionPolicy = storageclass.DeleteAlways
+		outcome, err = storageclass.Reconcile(ctx, c, desired, opts)
+		require.NoError(t, err)
+		require.Equal(t, storageclass.Recreated, outcome)
 		outcome, err = storageclass.Delete(ctx, c, c, old.Name, opts)
 		require.NoError(t, err)
 		require.Equal(t, storageclass.Deleted, outcome)
@@ -154,16 +160,17 @@ func TestStorageClassFreshUsageAndWaitingForForeignFinalizer(t *testing.T) {
 	old = desiredSC()
 	old.Finalizers = append(old.Finalizers, "foreign.example/finalizer")
 	c = enginetest.Builder(t, old).Build()
+	opts.UncachedReader = c
 	desired := desiredSC()
 	desired.Parameters["pool"] = "two"
-	outcome, err := storageclass.Reconcile(ctx, c, desired, scOptions())
+	outcome, err := storageclass.Reconcile(ctx, c, desired, opts)
 	require.NoError(t, err)
 	require.Equal(t, storageclass.WaitingForDeletion, outcome)
 	got := &storagev1.StorageClass{}
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(old), got))
 	require.Equal(t, []string{"foreign.example/finalizer"}, got.Finalizers)
 	require.Equal(t, "one", got.Parameters["pool"])
-	outcome, err = storageclass.Reconcile(ctx, c, desired, scOptions())
+	outcome, err = storageclass.Reconcile(ctx, c, desired, opts)
 	require.NoError(t, err)
 	require.Equal(t, storageclass.WaitingForDeletion, outcome)
 }
@@ -227,7 +234,9 @@ func TestImmutableFieldsRecreateAndDefaultsConverge(t *testing.T) {
 			c := enginetest.Builder(t, old).Build()
 			desired := desiredSC()
 			change(desired)
-			outcome, err := storageclass.Reconcile(context.Background(), c, desired, scOptions())
+			opts := scOptions()
+			opts.UncachedReader = c
+			outcome, err := storageclass.Reconcile(context.Background(), c, desired, opts)
 			require.NoError(t, err)
 			require.Equal(t, storageclass.Recreated, outcome)
 		})
@@ -250,10 +259,6 @@ func TestRecreateFailureAndAuthoritativeMetadata(t *testing.T) {
 	sentinel := errors.New("create unavailable")
 	fail := true
 	c := enginetest.Builder(t, old).WithInterceptorFuncs(interceptor.Funcs{
-		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
-			t.Fatal("recreate must not check usage")
-			return nil
-		},
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			require.Equal(t, []string{scOptions().Finalizer}, obj.GetFinalizers())
 			if fail {
@@ -268,6 +273,7 @@ func TestRecreateFailureAndAuthoritativeMetadata(t *testing.T) {
 	desired.Annotations = map[string]string{"ours": "new"}
 	opts := scOptions()
 	opts.RemoveAnnotationKeys = []string{"obsolete"}
+	opts.UncachedReader = c
 	outcome, err := storageclass.Reconcile(ctx, c, desired, opts)
 	require.ErrorIs(t, err, sentinel)
 	require.Equal(t, storageclass.RecreateFailed, outcome)
@@ -320,7 +326,9 @@ func TestRecreateKeepsDefaultAnnotationButNotForeignFinalizer(t *testing.T) {
 	}}).Build()
 	desired := desiredSC()
 	desired.Parameters["pool"] = "two"
-	outcome, err := storageclass.Reconcile(ctx, c, desired, scOptions())
+	opts := scOptions()
+	opts.UncachedReader = c
+	outcome, err := storageclass.Reconcile(ctx, c, desired, opts)
 	require.NoError(t, err)
 	require.Equal(t, storageclass.Recreated, outcome)
 	got := &storagev1.StorageClass{}
@@ -428,4 +436,30 @@ func TestLegacyStorageClassDriverAndUsageGuards(t *testing.T) {
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pv), gotPV))
 		})
 	}
+}
+
+func TestRecreateChecksUncachedUsageBeforeDeleting(t *testing.T) {
+	ctx := context.Background()
+	old := desiredSC()
+	c := enginetest.Builder(t, old).Build()
+	desired := desiredSC()
+	desired.Parameters["pool"] = "two"
+	opts := scOptions()
+	_, err := storageclass.Reconcile(ctx, c, desired, opts)
+	require.ErrorContains(t, err, "uncached cluster-wide reader is required")
+
+	pv := &corev1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "new-volume"},
+		Spec: corev1.PersistentVolumeSpec{
+			StorageClassName: old.Name,
+		},
+	}
+	opts.UncachedReader = enginetest.Builder(t, pv).Build()
+	outcome, err := storageclass.Reconcile(ctx, c, desired, opts)
+	require.Empty(t, outcome)
+	require.True(t, inuse.IsInUse(err))
+	got := &storagev1.StorageClass{}
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(old), got))
+	require.Equal(t, "one", got.Parameters["pool"])
+	require.True(t, got.DeletionTimestamp.IsZero())
 }
