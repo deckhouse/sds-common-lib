@@ -57,6 +57,53 @@ together, only for the module's own multi-version CRDs. Example ClusterRole rule
   verbs: [get, update, patch]
 ```
 
+### Lossless fields in annotations
+
+Use `AnnotatedHandler` when a conversion needs to remember which legacy fields
+were present. `Prefix` is a route-specific allowlist: the callback can read and
+write only annotations with that prefix. All other metadata (including
+annotations outside the prefix) is kept unchanged and is not exposed to the
+callback. A callback cannot change name, namespace, UID, resource version,
+labels, owner references, or any other metadata.
+
+```go
+routes := conversion.AnnotatedHandler{
+    {Kind: kind, From: "v1alpha1", To: "v1alpha2"}: {
+        Prefix: "csi-yadro-tatlin-unified.storage.deckhouse.io/",
+        MarkerValues: map[string]string{
+            "csi-yadro-tatlin-unified.storage.deckhouse.io/legacy-ca": "true",
+        },
+        SensitivePaths: []string{"spec.controlPlane.password"},
+        Convert: func(fields map[string]any, annotations map[string]string) error {
+            // Store only non-sensitive shape information, for example:
+            // annotations[prefix+"legacy-ca"] = "true"
+            return nil
+        },
+    },
+}
+```
+
+Annotation values are never masked by Kubernetes. Do not put credentials or
+other sensitive values in them. `SensitivePaths` rejects an annotation that
+contains a configured sensitive string value, both before and after the
+callback. Only annotations added or changed by the callback are checked;
+unchanged annotations are treated as pre-existing object data. Empty sensitive
+strings are ignored. `MarkerValues` declares predeclared public
+key/value pairs used as conversion markers. An exact declared pair is exempt
+from sensitive-value checks; all other exact matches are rejected. The map is
+configuration, not runtime state: populate it from public constants and do not
+modify it after registering the route. Substring matching is used only for
+sensitive strings at least `MinSensitiveSubstringLen` (8) bytes long, so short
+values protect against exact copies without false positives from ordinary
+markers. The annotation value and the part of its key after the prefix are
+checked. This does not detect composite, derived, encrypted, hashed, or
+differently encoded secret values; callbacks must avoid those as well. Callback
+error text is not returned to the API server, so it cannot leak field values.
+The prefix must be a DNS subdomain followed by `/`, and every callback-returned
+key must be a valid Kubernetes qualified annotation name under that prefix. The
+handler rejects malformed annotations and an aggregate annotation size above
+Kubernetes' 256 KiB limit.
+
 ## Storage transition
 
 1. Serve the new version without making it storage. Until configuration and

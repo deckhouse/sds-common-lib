@@ -57,7 +57,7 @@ func TestConversionRoundTrip(t *testing.T) {
 		_, err := crds.Update(ctx, crd, metav1.UpdateOptions{})
 		require.NoError(t, err)
 	}
-	server := httptest.NewTLSServer(widgetHandler())
+	server := httptest.NewTLSServer(annotatedWidgetHandler())
 	t.Cleanup(server.Close)
 	w := conversion.Webhook{Namespace: "default", Name: "converter", CABundle: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})}
 	require.False(t, w.Configured(get()))
