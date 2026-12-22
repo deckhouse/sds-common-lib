@@ -39,11 +39,16 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
-	"k8s.io/apimachinery/pkg/runtime"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,8 +59,8 @@ import (
 const (
 	// DefaultKubernetesVersion is the kube-apiserver the CRDs are installed
 	// into unless Options.KubernetesVersion or KubernetesVersionEnv says
-	// otherwise. It is a setup-envtest selector, so the latest patch release is
-	// taken.
+	// otherwise. It is a setup-envtest selector: the latest patch release on
+	// disk is taken, and the latest published one when there is none.
 	DefaultKubernetesVersion = "1.33.x"
 
 	// KubernetesVersionEnv overrides the version of every test package without
@@ -70,6 +75,8 @@ const (
 	// setupEnvtest is run with `go run` rather than imported, so its
 	// dependencies never enter the build list of the module under test.
 	setupEnvtest = "sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.2"
+
+	setupEnvtestAttempts = 3
 )
 
 // Options describes the CRDs to install and the types the client must know.
@@ -82,7 +89,7 @@ type Options struct {
 
 	// AddToScheme registers the module's API types with Env.Client, next to the
 	// client-go types.
-	AddToScheme []func(*runtime.Scheme) error
+	AddToScheme []func(*k8sruntime.Scheme) error
 
 	// KubernetesVersion is a setup-envtest selector, DefaultKubernetesVersion
 	// when empty. KubernetesVersionEnv takes precedence over it.
@@ -112,7 +119,7 @@ func Start(opts Options) (*Env, error) {
 		return nil, err
 	}
 
-	scheme := runtime.NewScheme()
+	scheme := k8sruntime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return nil, fmt.Errorf("crdtest: register client-go types: %w", err)
 	}
@@ -186,6 +193,90 @@ func assetsDir(version string) (string, error) {
 		version = DefaultKubernetesVersion
 	}
 
+	// `go run` of a pinned version asks the module proxy whether it is
+	// deprecated even when everything is cached, so binaries that are already
+	// installed are looked up without it.
+	if root, err := envtest.SetupEnvtestDefaultBinaryAssetsDirectory(); err == nil {
+		if dir := installedAssets(root, version); dir != "" {
+			return dir, nil
+		}
+	}
+
+	var dir string
+	var err error
+	for attempt := range setupEnvtestAttempts {
+		time.Sleep(time.Duration(attempt) * setupEnvtestRetryDelay)
+		if dir, err = installAssets(version); err == nil {
+			return dir, nil
+		}
+	}
+	return "", err
+}
+
+// setupEnvtestRetryDelay is a variable for the tests.
+var setupEnvtestRetryDelay = 5 * time.Second
+
+var (
+	versionSelector = regexp.MustCompile(`^(\d+\.\d+)\.(\d+|x)$`)
+	assetNames      = []string{"etcd", "kube-apiserver", "kubectl"}
+)
+
+// installedAssets returns the directory under root, the store of setup-envtest,
+// with the binaries version selects, or "" when they are not there. Only the
+// "1.33.0" and "1.33.x" forms are understood; any other selector is left to
+// setup-envtest.
+func installedAssets(root, version string) string {
+	selector := versionSelector.FindStringSubmatch(version)
+	if selector == nil {
+		return ""
+	}
+	series, patch := selector[1], selector[2]
+	platform := "-" + runtime.GOOS + "-" + runtime.GOARCH
+
+	if patch != "x" {
+		dir := filepath.Join(root, series+"."+patch+platform)
+		if !hasAssets(dir) {
+			return ""
+		}
+		return dir
+	}
+
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return ""
+	}
+	found, latest := "", -1
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), platform)
+		if !ok {
+			continue
+		}
+		name, ok = strings.CutPrefix(name, series+".")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(name)
+		if err != nil || n <= latest {
+			continue
+		}
+		if dir := filepath.Join(root, entry.Name()); hasAssets(dir) {
+			found, latest = dir, n
+		}
+	}
+	return found
+}
+
+func hasAssets(dir string) bool {
+	for _, name := range assetNames {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func installAssets(version string) (string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.Command("go", "run", setupEnvtest, "use", version, "-p", "path")
 	cmd.Stdout = &stdout
