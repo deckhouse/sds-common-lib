@@ -195,17 +195,19 @@ func assetsDir(version string) (string, error) {
 
 	// `go run` of a pinned version asks the module proxy whether it is
 	// deprecated even when everything is cached, so binaries that are already
-	// installed are looked up without it.
-	if root, err := envtest.SetupEnvtestDefaultBinaryAssetsDirectory(); err == nil {
-		if dir := installedAssets(root, version); dir != "" {
-			return dir, nil
-		}
-	}
+	// installed are looked up without it. The lookup is repeated before every
+	// attempt, because another job on the same machine may have installed them.
+	root, rootErr := envtest.SetupEnvtestDefaultBinaryAssetsDirectory()
 
 	var dir string
 	var err error
 	for attempt := range setupEnvtestAttempts {
 		time.Sleep(time.Duration(attempt) * setupEnvtestRetryDelay)
+		if rootErr == nil {
+			if dir = installedAssets(root, version); dir != "" {
+				return dir, nil
+			}
+		}
 		if dir, err = installAssets(version); err == nil {
 			return dir, nil
 		}
@@ -266,7 +268,15 @@ func installedAssets(root, version string) string {
 	return found
 }
 
+// hasAssets reports whether dir holds completely unpacked binaries.
+// setup-envtest unpacks them in place and makes the directory read-only as the
+// last step, so a writable one is still being filled or was left by a killed
+// process, and its last binary may be truncated.
 func hasAssets(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0o200 != 0 {
+		return false
+	}
 	for _, name := range assetNames {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
@@ -288,6 +298,10 @@ func installAssets(version string) (string, error) {
 	dir := strings.TrimSpace(stdout.String())
 	if dir == "" {
 		return "", fmt.Errorf("crdtest: setup-envtest use %s printed no path\n%s", version, stderr.String())
+	}
+	// setup-envtest takes any existing directory for an installed version.
+	if !hasAssets(dir) {
+		return "", fmt.Errorf("crdtest: %s is not completely unpacked; remove it unless another process is unpacking it", dir)
 	}
 	return dir, nil
 }
