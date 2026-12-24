@@ -105,9 +105,14 @@ func TestRewriteContinuesPastDeletedAndRecreatedObjects(t *testing.T) {
 	const path = "/apis/test.example/v1beta1/widgets"
 	// client-go's fake root list action discards the continue token.
 	requests := make(chan string, 10)
+	expired := false
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "application/json")
-		key := r.Method + " " + r.URL.Path + "?" + r.URL.Query().Get("continue")
+		query := r.URL.Query()
+		key := r.Method + " " + r.URL.Path + "?" + query.Get("continue")
+		if match := query.Get("resourceVersionMatch"); match != "" {
+			key += match + "=" + query.Get("resourceVersion")
+		}
 		select {
 		case requests <- key:
 		default:
@@ -116,7 +121,10 @@ func TestRewriteContinuesPastDeletedAndRecreatedObjects(t *testing.T) {
 		}
 		switch key {
 		case "GET " + path + "?":
-			_, _ = io.WriteString(rw, `{"kind":"WidgetList","apiVersion":"test.example/v1beta1","metadata":{"continue":"next"},"items":[{"metadata":{"name":"deleted"}},{"metadata":{"name":"recreated","uid":"old"}}]}`)
+			// The watch cache can miss objects, so its content must not matter.
+			_, _ = io.WriteString(rw, `{"kind":"WidgetList","apiVersion":"test.example/v1beta1","metadata":{"resourceVersion":"42"},"items":[]}`)
+		case "GET " + path + "?Exact=42":
+			_, _ = io.WriteString(rw, `{"kind":"WidgetList","apiVersion":"test.example/v1beta1","metadata":{"resourceVersion":"42","continue":"next"},"items":[{"metadata":{"name":"deleted"}},{"metadata":{"name":"recreated","uid":"old"}}]}`)
 		case "PUT " + path + "/deleted?":
 			rw.WriteHeader(http.StatusNotFound)
 		case "PUT " + path + "/recreated?":
@@ -124,6 +132,12 @@ func TestRewriteContinuesPastDeletedAndRecreatedObjects(t *testing.T) {
 		case "GET " + path + "/recreated?":
 			_, _ = io.WriteString(rw, `{"kind":"Widget","apiVersion":"test.example/v1beta1","metadata":{"name":"recreated","uid":"new"}}`)
 		case "GET " + path + "?next":
+			if !expired {
+				expired = true
+				rw.WriteHeader(http.StatusGone)
+				_, _ = io.WriteString(rw, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Expired","code":410}`)
+				return
+			}
 			_, _ = io.WriteString(rw, `{"kind":"WidgetList","apiVersion":"test.example/v1beta1","items":[{"metadata":{"name":"last"}}]}`)
 		case "PUT " + path + "/last?":
 			_, _ = io.WriteString(rw, `{"kind":"Widget","apiVersion":"test.example/v1beta1","metadata":{"name":"last"}}`)
@@ -140,5 +154,9 @@ func TestRewriteContinuesPastDeletedAndRecreatedObjects(t *testing.T) {
 	for req := range requests {
 		got = append(got, req)
 	}
-	require.Equal(t, []string{"GET " + path + "?", "PUT " + path + "/deleted?", "PUT " + path + "/recreated?", "GET " + path + "/recreated?", "GET " + path + "?next", "PUT " + path + "/last?"}, got)
+	require.Equal(t, []string{
+		"GET " + path + "?", "GET " + path + "?Exact=42", "GET " + path + "?next",
+		"GET " + path + "?", "GET " + path + "?Exact=42", "GET " + path + "?next",
+		"PUT " + path + "/deleted?", "PUT " + path + "/recreated?", "GET " + path + "/recreated?", "PUT " + path + "/last?",
+	}, got)
 }

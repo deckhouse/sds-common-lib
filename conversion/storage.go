@@ -69,23 +69,49 @@ func RewriteStorage(ctx context.Context, client dynamic.Interface, crd *v1.Custo
 		return err
 	}
 	resource := client.Resource(schema.GroupVersionResource{Group: crd.Spec.Group, Version: version, Resource: crd.Spec.Names.Plural})
-	opts := metav1.ListOptions{Limit: 500}
-	for {
-		page, err := resource.List(ctx, opts)
-		if err != nil {
-			return fmt.Errorf("list %s: %w", crd.Name, err)
-		}
-		for i := range page.Items {
-			obj := &page.Items[i]
-			if err := rewrite(ctx, resource.Namespace(obj.GetNamespace()), obj); err != nil {
-				return fmt.Errorf("rewrite %s %s/%s: %w", crd.Name, obj.GetNamespace(), obj.GetName(), err)
-			}
-		}
-		opts.Continue = page.GetContinue()
-		if opts.Continue == "" {
-			return nil
+	objects, err := listStored(ctx, resource)
+	if err != nil {
+		return fmt.Errorf("list %s: %w", crd.Name, err)
+	}
+	for i := range objects {
+		obj := &objects[i]
+		if err := rewrite(ctx, resource.Namespace(obj.GetNamespace()), obj); err != nil {
+			return fmt.Errorf("rewrite %s %s/%s: %w", crd.Name, obj.GetNamespace(), obj.GetName(), err)
 		}
 	}
+	return nil
+}
+
+// listStored returns every stored object or an error. In Kubernetes 1.31.0-1.31.7
+// and 1.32.0-1.32.3 the watch cache silently and permanently misses an object
+// written while its conversion failed, and it serves a LIST without a resource
+// version. These versions read a LIST at an exact revision from etcd, so the
+// first request only learns the current revision.
+func listStored(ctx context.Context, resource dynamic.ResourceInterface) ([]unstructured.Unstructured, error) {
+	var objects []unstructured.Unstructured
+	err := retry.OnError(retry.DefaultRetry, apierrors.IsResourceExpired, func() error {
+		objects = nil
+		current, err := resource.List(ctx, metav1.ListOptions{Limit: 1})
+		if err != nil {
+			return err
+		}
+		opts := metav1.ListOptions{
+			Limit: 500, ResourceVersion: current.GetResourceVersion(), ResourceVersionMatch: metav1.ResourceVersionMatchExact,
+		}
+		for {
+			page, err := resource.List(ctx, opts)
+			if err != nil {
+				return err
+			}
+			objects = append(objects, page.Items...)
+			if page.GetContinue() == "" {
+				return nil
+			}
+			// The token carries the revision; the API rejects both together.
+			opts = metav1.ListOptions{Limit: 500, Continue: page.GetContinue()}
+		}
+	})
+	return objects, err
 }
 
 func rewrite(ctx context.Context, resource dynamic.ResourceInterface, obj *unstructured.Unstructured) error {
