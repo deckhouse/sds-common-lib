@@ -123,7 +123,7 @@ func TestReview(t *testing.T) {
 		return review.Response
 	}
 	first := runtime.RawExtension{Raw: []byte(`{"apiVersion":"test.example/v1alpha1","kind":"Widget","metadata":{"uid":"123","labels":{"a":"b"},"resourceVersion":"9"},"spec":{"legacy":"x","size":9007199254740993},"status":{"ready":true}}`)}
-	second := runtime.RawExtension{Raw: []byte(`{"apiVersion":"test.example/v1alpha1","kind":"Widget","spec":{"legacy":"y"}}`)}
+	second := runtime.RawExtension{Raw: []byte(`{"apiVersion":"test.example/v1alpha1","kind":"Widget","metadata":{},"spec":{"legacy":"y"}}`)}
 	up := send("test.example/v1beta1", first, second)
 	require.Equal(t, metav1.StatusSuccess, up.Result.Status)
 	require.Len(t, up.ConvertedObjects, 2)
@@ -529,4 +529,27 @@ func TestAnnotatedMarkerWrongValueIsChecked(t *testing.T) {
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/convert", bytes.NewReader(body)))
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Contains(t, recorder.Body.String(), "Failure")
+}
+
+func TestReviewReturnsMetadataForAnObjectWithoutIt(t *testing.T) {
+	route := conversion.Route{Kind: schema.GroupKind{Group: "example.io", Kind: "Widget"}, From: "v1", To: "v2"}
+	body := `{"apiVersion":"apiextensions.k8s.io/v1","kind":"ConversionReview","request":{"uid":"review","desiredAPIVersion":"example.io/v2",
+		"objects":[{"apiVersion":"example.io/v1","kind":"Widget","status":{"observedGeneration":1}}]}}`
+	for name, handler := range map[string]http.Handler{
+		"plain": conversion.Handler{route: func(map[string]any) error { return nil }},
+		"annotated": conversion.AnnotatedHandler{route: {
+			Prefix:  "example.io/",
+			Convert: func(map[string]any, map[string]string) error { return nil },
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, conversion.Path, strings.NewReader(body)))
+			var review apiextensions.ConversionReview
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &review))
+			require.Equal(t, metav1.StatusSuccess, review.Response.Result.Status, review.Response.Result.Message)
+			require.JSONEq(t, `{"apiVersion":"example.io/v2","kind":"Widget","metadata":{},"status":{"observedGeneration":1}}`,
+				string(review.Response.ConvertedObjects[0].Raw))
+		})
+	}
 }

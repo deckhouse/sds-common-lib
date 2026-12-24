@@ -188,18 +188,18 @@ func (h AnnotatedHandler) convert(req *apiextensions.ConversionRequest) ([]runti
 			return nil, fmt.Errorf("annotation validation failed for %s from %s to %s: %w", context, gvk, target, err)
 		}
 		delete(fields, "metadata")
-		if present || len(annotations) > 0 {
-			if !present {
-				metadata = map[string]any{}
-			}
-			if err := setAllowedAnnotations(metadata, annotations, route.Prefix); err != nil {
-				return nil, fmt.Errorf("write metadata for %s: %w", context, err)
-			}
-			if err := validateMetadataAnnotations(metadata); err != nil {
-				return nil, fmt.Errorf("write metadata for %s: %w", context, err)
-			}
-			fields["metadata"] = metadata
+		// kube-apiserver rejects a converted object without metadata, and it sends
+		// such objects itself when it works out field ownership of server-side apply.
+		if !present {
+			metadata = map[string]any{}
 		}
+		if err := setAllowedAnnotations(metadata, annotations, route.Prefix); err != nil {
+			return nil, fmt.Errorf("write metadata for %s: %w", context, err)
+		}
+		if err := validateMetadataAnnotations(metadata); err != nil {
+			return nil, fmt.Errorf("write metadata for %s: %w", context, err)
+		}
+		fields["metadata"] = metadata
 		obj.SetGroupVersionKind(target.WithKind(gvk.Kind))
 		out[i].Raw, err = obj.MarshalJSON()
 		if err != nil {
@@ -416,9 +416,10 @@ func (h Handler) convert(req *apiextensions.ConversionRequest) ([]runtime.RawExt
 			return nil, fmt.Errorf("convert object %d from %s to %s: %w", i, gvk, target, err)
 		}
 		delete(fields, "metadata")
-		if present {
-			fields["metadata"] = metadata
+		if !present {
+			metadata = map[string]any{}
 		}
+		fields["metadata"] = metadata
 		obj.SetGroupVersionKind(target.WithKind(gvk.Kind))
 		out[i].Raw, err = obj.MarshalJSON()
 		if err != nil {
